@@ -22,8 +22,29 @@
 - WOE/IV-биннинг с подсчётом Information Value (`src/woe.py`)
 - Сравнение: интерпретируемая логрегрессия на WOE vs CatBoost (`src/train.py`)
 - Валидация: стратифицированная 5-fold CV, holdout, PSI-мониторинг дрейфа (`src/evaluate.py`)
+- Калибровка вероятностей: isotonic на отдельной калибровочной выборке, Brier и ECE
+  на holdout, reliability-диаграмма (`src/train.py`, `reports/calibration.png`)
+- Бизнес-порог: подбор порога по матрице стоимости ошибок (пропущенный дефолт дороже
+  ложного отказа), F1-порог для сравнения (`src/evaluate.py:best_threshold_cost`)
+- Бутстреп 95% CI на ROC-AUC holdout (`src/evaluate.py:bootstrap_auc_ci`)
 - Объяснимость: SHAP summary и разбор отдельных заявок (`src/train.py`, `src/main.py`)
-- Продакшн: FastAPI + Docker, признаки собираются SQL-запросом (`sql/load_features.sql`)
+- Продакшн: FastAPI + Docker + CI (ruff, pytest, сборка образа), признаки собираются
+  SQL-запросом (`sql/load_features.sql`)
+
+## Запуск
+```bash
+pip install kagglehub
+python download_data.py      # данные с Kaggle -> data/
+python -m src.train          # обучение -> models/, reports/
+uvicorn src.main:app         # API: Swagger на /docs
+```
+
+## Тесты и качество кода
+```bash
+pytest          # 34 теста: WOE, метрики, feature engineering, API, калибровка
+ruff check src tests
+```
+CI: GitHub Actions — линтер, тесты и сборка Docker-образа на каждый PR и push в main.
 
 ## Стек
 Python, Pandas, NumPy, scikit-learn, CatBoost, SHAP, FastAPI, Docker, PostgreSQL (SQL)

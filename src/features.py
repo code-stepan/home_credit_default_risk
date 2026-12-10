@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = str(PROJECT_ROOT / "data")
 ANOMALY_DAYS_EMPLOYED = 365243  # служебная "заглушка" в датасете

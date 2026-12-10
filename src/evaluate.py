@@ -55,6 +55,68 @@ def best_threshold_f1(y_true, y_score) -> tuple[float, float]:
     return float(thr[i]), float(f1[i])
 
 
+def best_threshold_cost(y_true, y_score, cost_fn: float = 10.0, cost_fp: float = 1.0) -> tuple[float, float]:
+    """Порог, минимизирующий ожидаемые потери банка.
+
+    cost_fn — потери от пропущенного дефолта (выдали кредит -> не вернули),
+    cost_fp — потери от ложного отказа (упущенная сделка, маржа).
+    Возвращает (порог, суммарная стоимость при этом пороге).
+    """
+    y_true = np.asarray(y_true)
+    y_score = np.asarray(y_score)
+    order = np.argsort(-y_score)
+    y_sorted = y_true[order]
+    tp = np.cumsum(y_sorted)                     # дефолты выше порога
+    fp = np.cumsum(1 - y_sorted)                 # отказы хорошим выше порога
+    fn = y_true.sum() - tp
+    costs = cost_fn * fn + cost_fp * fp
+    # порог между i-м и (i+1)-м скором; добавляем тривиальный вариант "всё одобрить"
+    costs = np.append(costs, cost_fn * y_true.sum())
+    thr = np.append(y_score[order], 1.0 + 1e-9)
+    i = int(np.argmin(costs))
+    return float(thr[i]), float(costs[i])
+
+
+def brier_score(y_true, y_score) -> float:
+    """Brier score: MSE вероятностей. Чем меньше, тем лучше откалибрована модель."""
+    return float(np.mean((np.asarray(y_score) - np.asarray(y_true)) ** 2))
+
+
+def ece(y_true, y_score, n_bins: int = 10) -> float:
+    """Expected Calibration Error: средневзвешенный |средний скор - доля дефолтов|
+    по бинам скора. ECE ~ 0 означает, что P(дефолт) можно читать буквально."""
+    y_true = np.asarray(y_true, dtype=float)
+    y_score = np.asarray(y_score, dtype=float)
+    edges = np.linspace(0, 1, n_bins + 1)
+    idx = np.clip(np.digitize(y_score, edges[1:-1], right=True), 0, n_bins - 1)
+    total = len(y_score)
+    err = 0.0
+    for b in range(n_bins):
+        mask = idx == b
+        if not mask.any():
+            continue
+        err += mask.sum() / total * abs(y_score[mask].mean() - y_true[mask].mean())
+    return float(err)
+
+
+def bootstrap_auc_ci(y_true, y_score, n_iter: int = 1000, alpha: float = 0.05,
+                     seed: int = 42) -> tuple[float, float]:
+    """95% доверительный интервал ROC-AUC на holdout через бутстреп."""
+    rng = np.random.default_rng(seed)
+    y_true = np.asarray(y_true)
+    y_score = np.asarray(y_score)
+    n = len(y_true)
+    scores = []
+    for _ in range(n_iter):
+        idx = rng.integers(0, n, n)
+        if len(np.unique(y_true[idx])) < 2:
+            continue
+        scores.append(roc_auc_score(y_true[idx], y_score[idx]))
+    lo = float(np.quantile(scores, alpha / 2))
+    hi = float(np.quantile(scores, 1 - alpha / 2))
+    return lo, hi
+
+
 def full_report(y_true, y_score) -> dict:
     thr, f1 = best_threshold_f1(y_true, y_score)
     return {
@@ -88,4 +150,25 @@ def save_plots(y_true, y_score, prefix: str = "reports/model") -> None:
 
     plt.tight_layout()
     plt.savefig(f"{prefix}_curves.png", dpi=150)
+    plt.close()
+
+
+def save_calibration_plot(curves: dict[str, tuple], path: str, n_bins: int = 10) -> None:
+    """Reliability diagram: калибровочные кривые нескольких моделей на одном графике.
+
+    curves — {имя модели: (y_true, y_score)}.
+    Идеальная калибровка — диагональ; чем ближе к ней кривая, тем честнее вероятности.
+    """
+    from sklearn.calibration import calibration_curve
+
+    fig, ax = plt.subplots(figsize=(6, 6))
+    ax.plot([0, 1], [0, 1], "k--", lw=0.8, label="Идеальная калибровка")
+    for name, (y_true, y_score) in curves.items():
+        prob_true, prob_pred = calibration_curve(y_true, y_score, n_bins=n_bins, strategy="quantile")
+        ax.plot(prob_pred, prob_true, marker="o", ms=3, label=name)
+    ax.set(title="Калибровка вероятностей", xlabel="Предсказанная P(дефолт)", ylabel="Фактическая доля дефолтов")
+    ax.legend()
+    ax.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(path, dpi=150)
     plt.close()

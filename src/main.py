@@ -12,11 +12,12 @@ import os
 from typing import Optional
 
 import joblib
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
-from src.features import add_ratio_features, clean_application
+from src.features import CAT_FEATURES, add_ratio_features, clean_application
 
 MODEL_PATH = os.getenv("MODEL_PATH", "models/model.joblib")
 FEATURES_PATH = os.getenv("FEATURES_PATH", "models/feature_list.json")
@@ -37,10 +38,10 @@ try:
     if os.path.exists(METRICS_PATH):
         with open(METRICS_PATH, encoding="utf-8") as f:
             metrics = json.load(f)
-            if metrics.get("best_model") == "catboost":
-                THRESHOLD = metrics.get("catboost", {}).get("best_threshold_f1", 0.5)
-            else:
-                THRESHOLD = metrics.get("logreg_woe", {}).get("best_threshold_f1", 0.5)
+            best = metrics.get("best_model", "catboost")
+            # В проде решение принимается по cost-based порогу
+            # (пропущенный дефолт дороже ложного отказа), а не по F1.
+            THRESHOLD = metrics.get(best, {}).get("best_threshold_cost", 0.5)
 except Exception:
     # Если модели не загружены, имитация для тестов
     print("WARNING: Model or features not loaded. API may not work correctly.")
@@ -110,9 +111,14 @@ def predict(application: LoanApplication) -> dict:
     if model is None:
         return {"error": "Model not loaded"}
     
-    row = {FIELD_MAP[k]: v for k, v in application.model_dump().items()}
+    # None -> NaN: иначе pandas создаёт object-колонки, и модель падает на инференсе
+    row = {FIELD_MAP[k]: (np.nan if v is None else v) for k, v in application.model_dump().items()}
     df = pd.DataFrame([row])
     df = add_ratio_features(clean_application(df))
+    # CatBoost обучен на "__NA__" вместо пропусков в категориальных признаках —
+    # повторяем ту же подготовку, что и в src.features.prepare_catboost_matrix
+    for c in [c for c in CAT_FEATURES if c in df.columns]:
+        df[c] = df[c].astype(object).fillna("__NA__").astype(str)
     df = df.reindex(columns=FEATURES)  # нехватка полей -> NaN -> WOE-бин пропусков
 
     proba = float(model.predict_proba(df)[:, 1][0])
